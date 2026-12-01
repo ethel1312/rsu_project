@@ -28,7 +28,7 @@ class MaintenanceTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->actingAs(User::factory()->create());
+        $this->actingAs(User::factory()->administrator()->create());
         $brand = Brand::create(['name' => 'Prueba']);
         $this->vehicle = Vehicle::create([
             'name' => 'Vehículo A', 'code' => 'TEST-A', 'plate' => 'TST-001', 'year' => 2025,
