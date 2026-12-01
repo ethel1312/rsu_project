@@ -98,10 +98,13 @@ class ServiceController
 
     public function index(Request $r)
     {
-        $data = $r->validate(['month' => 'sometimes|date_format:Y-m', 'date' => 'sometimes|date_format:Y-m-d', 'history' => 'sometimes|boolean']);
+        $data = $r->validate(['month' => 'sometimes|date_format:Y-m', 'date' => 'sometimes|date_format:Y-m-d', 'history' => 'sometimes|boolean', 'upcoming_month' => 'sometimes|date_format:Y-m']);
         $today = $this->today();
         $first = $last = CarbonImmutable::parse($today, Attendance::TIMEZONE);
-        if ($r->boolean('history') && isset($data['date'])) {
+        if (isset($data['upcoming_month']) && ! $r->boolean('history')) {
+            $first = CarbonImmutable::parse($data['upcoming_month'].'-01', Attendance::TIMEZONE);
+            $last = $first->endOfMonth();
+        } elseif ($r->boolean('history') && isset($data['date'])) {
             $first = $last = CarbonImmutable::parse($data['date'], Attendance::TIMEZONE);
         } elseif ($r->boolean('history')) {
             $first = CarbonImmutable::parse(($data['month'] ?? substr($today, 0, 7)).'-01', Attendance::TIMEZONE);
@@ -115,11 +118,15 @@ class ServiceController
             $runs = $schedule->runs->keyBy(fn ($run) => $run->service_date->toDateString());
             for ($day = $first; $day->lte($last); $day = $day->addDay()) {
                 $date = $day->toDateString();
+                if (isset($data['upcoming_month']) && $date <= $today) {
+                    continue;
+                }
                 if (! $schedule->runsOn($date)) {
                     continue;
                 }
                 $run = $runs->get($date);
-                if ($r->boolean('history') && ! $run?->finished_at) {
+                $isFinalized = (bool) $run?->finished_at || $schedule->status === 'Finalizada';
+                if ($r->boolean('history') ? ! $isFinalized : $isFinalized) {
                     continue;
                 }
                 $items[] = $this->summary($schedule, $date, $run);

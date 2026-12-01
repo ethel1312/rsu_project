@@ -15,23 +15,34 @@ use Illuminate\Validation\Rule;
 
 class CitizenController
 {
-    public function timetable(Zone $zone)
+    public function timetable(Zone $zone, Request $request)
     {
         abort_unless($zone->status, 404);
+        $data = $request->validate(['month' => 'sometimes|date_format:Y-m']);
         $now = CarbonImmutable::now(Attendance::TIMEZONE);
         $today = $now->toDateString();
+        $monthStart = isset($data['month'])
+            ? CarbonImmutable::parse($data['month'].'-01', Attendance::TIMEZONE)
+            : CarbonImmutable::parse($today, Attendance::TIMEZONE);
+        $rangeStart = max($today, $monthStart->toDateString());
+        $rangeEnd = isset($data['month']) ? $monthStart->endOfMonth()->toDateString() : null;
         $rows = [];
-        $schedules = ProgrammingSchedule::where('zone_id', $zone->id)->whereDate('end_date', '>=', $today)
-            ->whereIn('status', ['Programada','Reprogramado'])->with(['runs' => fn ($q) => $q->whereDate('service_date', $today)])->get();
+        $schedules = ProgrammingSchedule::where('zone_id', $zone->id)
+            ->whereDate('end_date', '>=', $rangeStart)
+            ->when($rangeEnd, fn ($query) => $query->whereDate('start_date', '<=', $rangeEnd))
+            ->whereIn('status', ['Programada','Reprogramado'])
+            ->with(['runs' => fn ($q) => $q->whereDate('service_date', '>=', $rangeStart)
+                ->when($rangeEnd, fn ($runs) => $runs->whereDate('service_date', '<=', $rangeEnd))])
+            ->get();
         foreach ($schedules as $schedule) {
             if (!array_intersect($schedule->days_of_week ?? [], range(1,7))) continue;
-            $first = max($today, $schedule->start_date->toDateString());
-            $end = $schedule->end_date->toDateString();
+            $first = max($rangeStart, $schedule->start_date->toDateString());
+            $end = min($rangeEnd ?? $schedule->end_date->toDateString(), $schedule->end_date->toDateString());
             $added = 0;
-            for ($day = CarbonImmutable::parse($first, Attendance::TIMEZONE); $day->toDateString() <= $end && $added < 8; $day = $day->addDay()) {
+            for ($day = CarbonImmutable::parse($first, Attendance::TIMEZONE); $day->toDateString() <= $end && ($rangeEnd !== null || $added < 8); $day = $day->addDay()) {
                 $date = $day->toDateString();
                 if (!$schedule->runsOn($date)) continue;
-                if ($date === $today && $schedule->runs->contains(fn ($run) => $run->finished_at !== null)) continue;
+                if ($schedule->runs->contains(fn ($run) => $run->service_date->toDateString() === $date && $run->finished_at !== null)) continue;
                 $until = $day->setTimeFromTimeString($schedule->shift_end_time);
                 if ($schedule->shift_end_time <= $schedule->shift_start_time) $until = $until->addDay();
                 if ($until->lte($now)) continue;
@@ -40,8 +51,10 @@ class CitizenController
                 $added++;
             }
         }
+        $items = collect($rows)->sortBy([['date','asc'],['start','asc']])->unique(fn ($row)=>json_encode($row))->values();
+        if ($rangeEnd === null) $items = $items->take(8)->values();
         return ['zone_id'=>$zone->id,'zone'=>$zone->name,'updated_ms'=>$now->getTimestampMs(),
-            'items'=>collect($rows)->sortBy([['date','asc'],['start','asc']])->unique(fn ($row)=>json_encode($row))->take(8)->values()];
+            'month'=>$data['month'] ?? null, 'items'=>$items];
     }
 
     public function profile(Request $request)
